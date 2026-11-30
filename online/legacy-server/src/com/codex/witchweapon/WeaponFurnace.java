@@ -254,7 +254,8 @@ final class WeaponFurnace {
      * The original server weights are unavailable; use an unbiased local sample. */
     private JSONArray randomCoreChoices(JSONObject catalog,long specifiedCore)throws Exception{
         Set<Long> unique=new HashSet<Long>();
-        for(String weapon:coreItems.keySet()){
+        for(Iterator<String> weapons=coreItems.keys();weapons.hasNext();){
+            String weapon=weapons.next();
             long core=coreItems.getLong(weapon);
             if(core!=specifiedCore && catalog.getJSONObject("items").has(Long.toString(core)))
                 unique.add(core);

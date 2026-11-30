@@ -8,7 +8,7 @@ embedding app. Inputs are never edited.
 from pathlib import Path
 import argparse
 import shutil
-from patch_embedded_client import prepare_bridge
+from patch_embedded_client import prepare_application, prepare_bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'online' / 'legacy-server'
@@ -27,10 +27,16 @@ def prepare(output: Path) -> None:
     sources = output / 'src'
     resources = output / 'resources'
     shutil.copytree(SOURCE / 'src', sources, dirs_exist_ok=True)
+    client = ROOT / 'online' / 'android-client' / 'src'
+    shutil.copytree(client, sources, dirs_exist_ok=True)
     shutil.copytree(TRANSPORT, sources, dirs_exist_ok=True)
     shutil.copytree(SOURCE / 'resources', resources, dirs_exist_ok=True)
     bridge = sources / 'com' / 'codex' / 'witchweapon' / 'LocalModeBridge.java'
     prepare_bridge(bridge)
+    application = sources / 'com' / 'codex' / 'witchweapon' / 'OfflineApplication.java'
+    prepare_application(application)
+    shutil.copyfile(ROOT / 'online' / 'android-client' / 'draw-bridge' / 'DrawRequestIdempotency.java',
+                    application.with_name('DrawRequestIdempotency.java'))
     assets = output / 'assets' / 'ios-port'
     assets.mkdir(parents=True)
     shutil.copyfile(resources / 'offline_responses.json', assets / 'offline_responses.json')
