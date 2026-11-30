@@ -408,7 +408,7 @@ index 0bb0cf3..24396ed 100644
      on_main(^{
          if (!g_views) { g_views = [NSMutableDictionary dictionary]; g_pending = [NSMutableDictionary dictionary]; }
 diff --git a/src/translation-layer-next/husk-tl-ld.c b/src/translation-layer-next/husk-tl-ld.c
-index 01c5d6c..b531567 100644
+index 01c5d6c..7cb34f4 100644
 --- a/src/translation-layer-next/husk-tl-ld.c
 +++ b/src/translation-layer-next/husk-tl-ld.c
 @@ -1232,7 +1232,8 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
@@ -421,9 +421,51 @@ index 01c5d6c..b531567 100644
   * names it is replaced by a branch to a small stub that works on a "virtual x18"
   * kept in the thread's own TSD array, which the kernel does not touch: the stub
   * loads the virtual value into a scratch register, runs the original instruction
-@@ -1395,11 +1396,15 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
+@@ -1248,7 +1249,7 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
+  * tbz become a test of the loaded value that branches on to the original target,
+  * and `br x18` jumps through a scratch register.
+  */
+-#define X18_STUB_BYTES 64
++#define X18_STUB_BYTES 256
+ 
+ static int64_t g_vx18_off = -1;     /* byte offset of the virtual-x18 slot from the TSD base */
+ 
+@@ -1394,12 +1395,48 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
+         EMIT(e_str0(S, T));
          EMIT(e_ldur(T, -8)); EMIT(e_ldur(S, -16));
          EMIT_B(back);
++    } else if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u &&
++               strstr(L->name, "libunity.so") &&
++               (uint64_t)(pc - L->rx) + L->base_vaddr == 0x21e150 &&
++               L->base_vaddr <= 0xf945a0 && 0xf945b0 - L->base_vaddr <= L->npages * PAGE) {
++        /* Unity 2017 UTF-16 conversion uses a four-entry jump table and keeps
++         * x17 live. Dispatch with direct branches, restoring NZCV and both scratch
++         * registers; physical x18 is never live across an exception. */
++        static const uint64_t va[] = { 0x21e184, 0x21e174, 0x21e164, 0x21e154 };
++        const int32_t *table = (const int32_t *)data_view(L, L->rx + (0xf945a0 - L->base_vaddr));
++        for (int i = 0; i < 4; i++) if ((int64_t)table[i] + 0xf945a0 != (int64_t)va[i]) return X18_FAILED;
++        EMIT(e_stur(16, -16)); EMIT(e_stur(17, -8));
++        EMIT(0xD53B4200u | 16u); /* mrs x16, NZCV */
++        EMIT(e_stur(16, -24));
++        EMIT_SLOT_ADDR(17, 16);
++        EMIT(e_ldr0(16, 17));
++        int branches[4];
++        for (int i = 0; i < 4; i++) {
++            const uint8_t *target = L->rx + (va[i] - L->base_vaddr);
++            if (!e_adrp_ok(rx + n * 4, target) || !in_range_b(rx + n * 4, target)) return X18_FAILED;
++            EMIT(e_adrp(17, rx + n * 4, target)); EMIT(e_add_lo12(17, 17, target));
++            EMIT(0xEB11021Fu); /* cmp x16, x17 */
++            branches[i] = n; EMIT(0); /* b.eq to a register-restoring exit */
++        }
++        /* An invalid jump-table value faults rather than silently redirecting. */
++        EMIT(0xD4200000u); /* brk #0 */
++        for (int i = 0; i < 4; i++) {
++            unsigned distance = (unsigned)(n - branches[i]);
++            c[branches[i]] = 0x54000000u | (distance << 5); /* b.eq */
++            EMIT(e_ldur(16, -24)); EMIT(0xD51B4200u | 16u); /* msr NZCV, x16 */
++            EMIT(e_ldur(17, -8)); EMIT(e_ldur(16, -16));
++            EMIT_B(L->rx + (va[i] - L->base_vaddr));
++        }
      } else if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u) {                       /* br x18 */
 -        EMIT(e_stur(16, -16));
 +        /* A register branch is not a function call: x16 and x17 can both be live
@@ -442,7 +484,7 @@ index 01c5d6c..b531567 100644
          bool is_tb = (insn & 0x7E000000u) == 0x36000000u;
          int64_t imm = is_tb ? (int64_t)((insn >> 5) & 0x3FFFu) : (int64_t)((insn >> 5) & 0x7FFFFu);
 diff --git a/src/translation-layer-next/husk-tl-ld.h b/src/translation-layer-next/husk-tl-ld.h
-index 0af5802..ec18675 100644
+index 0af5802..551602f 100644
 --- a/src/translation-layer-next/husk-tl-ld.h
 +++ b/src/translation-layer-next/husk-tl-ld.h
 @@ -158,7 +158,7 @@ bool tl_ld_aot_build(const char *name, const uint8_t *file, size_t flen, tl_ld_a
@@ -450,7 +492,7 @@ index 0af5802..ec18675 100644
   * made from this exact file by a compatible loader. */
  #define TL_AOT_MAGIC   "HUSKAOT1"
 -#define TL_AOT_VERSION 10u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
-+#define TL_AOT_VERSION 11u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
++#define TL_AOT_VERSION 12u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
  typedef struct tl_aot_manifest {
      char magic[8];
      uint32_t version, page;            /* TL_AOT_VERSION; 16384 */
