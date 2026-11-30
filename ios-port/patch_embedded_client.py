@@ -51,6 +51,9 @@ def patch_application(source: str) -> str:
     }
 
 '''
+    source = replace_once(source,
+        '        } catch (IOException failed) {\n            // Fail closed. The original game will see a connection error.\n',
+        '        } catch (IOException failed) {\n            Log.e("WitchOffline", "Local listener failed", failed);\n')
     return replace_once(source, anchor, helper + anchor)
 
 

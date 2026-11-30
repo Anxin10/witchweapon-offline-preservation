@@ -237,7 +237,7 @@ index 93ab913..8530d42 100644
          }
      }
 diff --git a/src/translation-layer-next/husk-tl-bionic-net.c b/src/translation-layer-next/husk-tl-bionic-net.c
-index cd469e2..6de7524 100644
+index cd469e2..a79b123 100644
 --- a/src/translation-layer-next/husk-tl-bionic-net.c
 +++ b/src/translation-layer-next/husk-tl-bionic-net.c
 @@ -41,6 +41,39 @@ enum {
@@ -314,7 +314,28 @@ index cd469e2..6de7524 100644
          m.msg_name = &s;
      }
      m.msg_iov = g->iov; m.msg_iovlen = (int)g->iovlen;
-@@ -467,6 +504,7 @@ static int ai_flags_to_darwin(int f)
+@@ -432,7 +469,19 @@ static int b_setsockopt(int fd, int level, int name, const void *val, socklen_t
+ static int b_getsockopt(int fd, int level, int name, void *val, socklen_t *len)
+ {
+     int dl, dn;
+-    if (!opt_to_darwin(level, name, &dl, &dn)) { tl_set_guest_errno(G_ENOPROTOOPT); return -1; }
++    if (level == G_SOL_SOCKET && name == 39 /* SO_DOMAIN */) {
++        if (!val || !len) { tl_set_guest_errno(14 /* EFAULT */); return -1; }
++        struct sockaddr_storage address; socklen_t address_len = sizeof(address);
++        TL_ERRNO_BEGIN();
++        int r = getsockname(fd, (struct sockaddr *)&address, &address_len);
++        TL_ERRNO_END();
++        if (r < 0) return r;
++        int family = dom_from_darwin(address.ss_family);
++        socklen_t n = *len < sizeof(family) ? *len : sizeof(family);
++        memcpy(val, &family, n); *len = n;
++        return 0;
++    }
++    if (!opt_to_darwin(level, name, &dl, &dn)) { NTRACE("getsockopt unsupported level %d name %d", level, name); tl_set_guest_errno(G_ENOPROTOOPT); return -1; }
+     TL_ERRNO_BEGIN();
+     int r = getsockopt(fd, dl, dn, val, len);
+     int e = errno;
+@@ -467,6 +516,7 @@ static int ai_flags_to_darwin(int f)
  
  static int b_getaddrinfo(const char *node, const char *service, const guest_addrinfo *gh, guest_addrinfo **res)
  {
@@ -322,7 +343,7 @@ index cd469e2..6de7524 100644
      struct addrinfo hints, *dres = NULL, *hp = NULL;
      if (gh) {
          memset(&hints, 0, sizeof(hints));
-@@ -524,6 +562,7 @@ static int b_getnameinfo(const void *g, socklen_t glen, char *host, socklen_t ho
+@@ -524,6 +574,7 @@ static int b_getnameinfo(const void *g, socklen_t glen, char *host, socklen_t ho
      if (flags & 4) f |= NI_NOFQDN;
      if (flags & 8) f |= NI_NAMEREQD;
      if (flags & 16) f |= NI_DGRAM;
@@ -330,7 +351,7 @@ index cd469e2..6de7524 100644
      return getnameinfo((struct sockaddr *)&s, n, host, hostlen, serv, servlen, f);
  }
  
-@@ -532,6 +571,7 @@ typedef struct { char *h_name; char **h_aliases; int h_addrtype; int h_length; c
+@@ -532,6 +583,7 @@ typedef struct { char *h_name; char **h_aliases; int h_addrtype; int h_length; c
  static __thread guest_hostent t_he;
  static void *b_gethostbyname(const char *name)
  {
@@ -338,7 +359,7 @@ index cd469e2..6de7524 100644
      struct hostent *h = gethostbyname(name);
      if (!h) return NULL;
      t_he.h_name = h->h_name; t_he.h_aliases = h->h_aliases; t_he.h_addrtype = dom_from_darwin(h->h_addrtype);
-@@ -541,7 +581,7 @@ static void *b_gethostbyname(const char *name)
+@@ -541,7 +593,7 @@ static void *b_gethostbyname(const char *name)
  static void *b_gethostbyaddr(const void *addr, socklen_t len, int type)
  {
      int d = dom_to_darwin(type);
@@ -347,7 +368,7 @@ index cd469e2..6de7524 100644
      struct hostent *h = gethostbyaddr(addr, len, d);
      if (!h) return NULL;
      t_he.h_name = h->h_name; t_he.h_aliases = h->h_aliases; t_he.h_addrtype = dom_from_darwin(h->h_addrtype);
-@@ -585,12 +625,13 @@ static int he_finish(struct hostent *h, guest_hostent *out, char *buf, size_t bu
+@@ -585,12 +637,13 @@ static int he_finish(struct hostent *h, guest_hostent *out, char *buf, size_t bu
  static int b_gethostbyname2_r(const char *name, int af, guest_hostent *out, char *buf, size_t buflen, guest_hostent **result, int *herr)
  {
      int d = dom_to_darwin(af);
@@ -362,7 +383,7 @@ index cd469e2..6de7524 100644
      pthread_mutex_lock(&he_lock);
      return he_finish(gethostbyname(name), out, buf, buflen, result, herr);
  }
-@@ -598,7 +639,7 @@ static int b_gethostbyaddr_r(const void *addr, socklen_t len, int type, guest_ho
+@@ -598,7 +651,7 @@ static int b_gethostbyaddr_r(const void *addr, socklen_t len, int type, guest_ho
                               guest_hostent **result, int *herr)
  {
      int d = dom_to_darwin(type);
@@ -386,3 +407,145 @@ index 0bb0cf3..24396ed 100644
      int wid = a[0].i;
      on_main(^{
          if (!g_views) { g_views = [NSMutableDictionary dictionary]; g_pending = [NSMutableDictionary dictionary]; }
+diff --git a/src/translation-layer-next/husk-tl-ld.c b/src/translation-layer-next/husk-tl-ld.c
+index 01c5d6c..b531567 100644
+--- a/src/translation-layer-next/husk-tl-ld.c
++++ b/src/translation-layer-next/husk-tl-ld.c
+@@ -1232,7 +1232,8 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
+  * guest code that does that computes with a zero at some random point and dies
+  * with an address of 0xfffffffffffffff0.
+  *
+- * So no guest instruction ever holds a live value in the real x18. Each one that
++ * Guest x18 values live outside the real register except for the final instruction
++ * of an indirect branch, where ARM requires a physical branch register. Each site that
+  * names it is replaced by a branch to a small stub that works on a "virtual x18"
+  * kept in the thread's own TSD array, which the kernel does not touch: the stub
+  * loads the virtual value into a scratch register, runs the original instruction
+@@ -1395,11 +1396,15 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
+         EMIT(e_ldur(T, -8)); EMIT(e_ldur(S, -16));
+         EMIT_B(back);
+     } else if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u) {                       /* br x18 */
+-        EMIT(e_stur(16, -16));
++        /* A register branch is not a function call: x16 and x17 can both be live
++         * at the destination (Unity's UTF conversion keeps its output pointer in
++         * x17). Restore both, and use physical x18 only for the final branch. An
++         * asynchronous exception in that short window can still clear x18. */
++        EMIT(e_stur(16, -16)); EMIT(e_stur(17, -8));
+         EMIT_SLOT_ADDR(17, 16);
+-        EMIT(e_ldr0(17, 17));
+-        EMIT(e_ldur(16, -16));
+-        EMIT(0xD61F0000u | (17u << 5));
++        EMIT(e_ldr0(18, 17));
++        EMIT(e_ldur(17, -8)); EMIT(e_ldur(16, -16));
++        EMIT(0xD61F0000u | (18u << 5));
+     } else if ((insn & 0x7E000000u) == 0x34000000u || (insn & 0x7E000000u) == 0x36000000u) {   /* cbz, cbnz, tbz, tbnz */
+         bool is_tb = (insn & 0x7E000000u) == 0x36000000u;
+         int64_t imm = is_tb ? (int64_t)((insn >> 5) & 0x3FFFu) : (int64_t)((insn >> 5) & 0x7FFFFu);
+diff --git a/src/translation-layer-next/husk-tl-ld.h b/src/translation-layer-next/husk-tl-ld.h
+index 0af5802..ec18675 100644
+--- a/src/translation-layer-next/husk-tl-ld.h
++++ b/src/translation-layer-next/husk-tl-ld.h
+@@ -158,7 +158,7 @@ bool tl_ld_aot_build(const char *name, const uint8_t *file, size_t flen, tl_ld_a
+ /* What a dylib made from a library records about it (section __TEXT,__husk_manifest), so the loader only imports a dylib that was
+  * made from this exact file by a compatible loader. */
+ #define TL_AOT_MAGIC   "HUSKAOT1"
+-#define TL_AOT_VERSION 10u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
++#define TL_AOT_VERSION 11u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
+ typedef struct tl_aot_manifest {
+     char magic[8];
+     uint32_t version, page;            /* TL_AOT_VERSION; 16384 */
+diff --git a/tools/regress/witch-queue-test.sh b/tools/regress/witch-queue-test.sh
+new file mode 100755
+index 0000000..2ad621f
+--- /dev/null
++++ b/tools/regress/witch-queue-test.sh
+@@ -0,0 +1,7 @@
++#!/bin/sh
++set -eu
++root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
++tmp=$(mktemp -d)
++trap 'rm -rf "$tmp"' EXIT
++javac -d "$tmp" "$root"/tools/regress/witch-queue/android/os/*.java "$root"/tools/regress/witch-queue/android/util/Log.java "$root"/tools/regress/witch-queue/husk/Native.java "$root"/src/java-framework/src/android/os/MessageQueue.java
++java -cp "$tmp" android.os.QueueCheck
+diff --git a/tools/regress/witch-queue/android/os/Handler.java b/tools/regress/witch-queue/android/os/Handler.java
+new file mode 100644
+index 0000000..563f773
+--- /dev/null
++++ b/tools/regress/witch-queue/android/os/Handler.java
+@@ -0,0 +1 @@
++package android.os; public class Handler {}
+diff --git a/tools/regress/witch-queue/android/os/Looper.java b/tools/regress/witch-queue/android/os/Looper.java
+new file mode 100644
+index 0000000..6c487e1
+--- /dev/null
++++ b/tools/regress/witch-queue/android/os/Looper.java
+@@ -0,0 +1 @@
++package android.os; public class Looper { static void deliverInput() {} }
+diff --git a/tools/regress/witch-queue/android/os/Message.java b/tools/regress/witch-queue/android/os/Message.java
+new file mode 100644
+index 0000000..aec1090
+--- /dev/null
++++ b/tools/regress/witch-queue/android/os/Message.java
+@@ -0,0 +1 @@
++package android.os; public class Message { long when; Message next; Handler target; Runnable callback; int what; Object obj; }
+diff --git a/tools/regress/witch-queue/android/os/QueueCheck.java b/tools/regress/witch-queue/android/os/QueueCheck.java
+new file mode 100644
+index 0000000..ece1c32
+--- /dev/null
++++ b/tools/regress/witch-queue/android/os/QueueCheck.java
+@@ -0,0 +1,10 @@
++package android.os;
++public class QueueCheck {
++ public static void main(String[] args) throws Exception {
++  MessageQueue q = new MessageQueue(); int[] calls = {0};
++  q.addIdleHandler(() -> { calls[0]++; q.enqueue(new Message(), SystemClock.uptimeMillis()); return false; });
++  Thread t = new Thread(() -> q.next(false)); t.setDaemon(true); t.start(); t.join(1000);
++  if (t.isAlive() || calls[0] != 1) throw new AssertionError("Idle handler did not enqueue a message exactly once");
++  System.out.println("Idle handler dispatched");
++ }
++}
+diff --git a/tools/regress/witch-queue/android/os/SystemClock.java b/tools/regress/witch-queue/android/os/SystemClock.java
+new file mode 100644
+index 0000000..e1be250
+--- /dev/null
++++ b/tools/regress/witch-queue/android/os/SystemClock.java
+@@ -0,0 +1 @@
++package android.os; public class SystemClock { public static long uptimeMillis() { return System.currentTimeMillis(); } }
+diff --git a/tools/regress/witch-queue/android/util/Log.java b/tools/regress/witch-queue/android/util/Log.java
+new file mode 100644
+index 0000000..ae719ea
+--- /dev/null
++++ b/tools/regress/witch-queue/android/util/Log.java
+@@ -0,0 +1 @@
++package android.util; public class Log { public static int w(String t, String m, Throwable e) { return 0; } }
+diff --git a/tools/regress/witch-queue/husk/Native.java b/tools/regress/witch-queue/husk/Native.java
+new file mode 100644
+index 0000000..b4a287c
+--- /dev/null
++++ b/tools/regress/witch-queue/husk/Native.java
+@@ -0,0 +1 @@
++package husk; public class Native { public static boolean sessionEnded() { return false; } public static boolean nativeLooperPoll() { return false; } }
+diff --git a/tools/regress/witch-sockdomain-test.c b/tools/regress/witch-sockdomain-test.c
+new file mode 100644
+index 0000000..eb57192
+--- /dev/null
++++ b/tools/regress/witch-sockdomain-test.c
+@@ -0,0 +1,18 @@
++#include <stdio.h>
++#include <stdarg.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include "husk-tl-bionic.h"
++void tl_log_line(const char *fmt, ...) { (void)fmt; }
++int main(void) {
++    int (*guest_getsockopt)(int, int, int, void *, socklen_t *) = tl_bionic_find("getsockopt");
++    int families[] = { AF_INET, AF_INET6, AF_UNIX }, expected[] = { 2, 10, 1 };
++    for (int i = 0; i < 3; i++) {
++        int fd = socket(families[i], SOCK_STREAM, 0), result = -1; socklen_t n = sizeof(result);
++        if (fd < 0 || !guest_getsockopt || guest_getsockopt(fd, 1, 39, &result, &n) || n != sizeof(result) || result != expected[i]) {
++            fprintf(stderr, "SO_DOMAIN family %d returned %d (expected %d)\n", families[i], result, expected[i]); return 1;
++        }
++        close(fd);
++    }
++    puts("SO_DOMAIN reports guest socket families"); return 0;
++}
