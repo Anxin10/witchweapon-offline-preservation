@@ -11,9 +11,8 @@ import hashlib
 from pathlib import Path
 
 
-ONLINE_APPLICATION = Path(
-    r"D:\Project\魔女兵器在线版\android-client\src\com\codex\witchweapon\OfflineApplication.java"
-)
+ONLINE_APPLICATION = (Path(__file__).resolve().parent.parent / "online" / "android-client"
+                      / "src" / "com" / "codex" / "witchweapon" / "OfflineApplication.java")
 LOCAL_BRIDGE = Path(__file__).with_name("LocalModeBridge.java")
 ONLINE_APPLICATION_SHA256 = (
     "9459b86cbd636f00bb2738160f622c4a400597e656843e22f473d218d30efc5b"

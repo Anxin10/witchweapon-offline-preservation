@@ -24,7 +24,7 @@ import zipfile
 import UnityPy
 
 HERE = Path(__file__).resolve().parent
-ONLINE = HERE.parent.parent / "魔女兵器在线版" / "android-client"
+ONLINE = HERE.parent / "online" / "android-client"
 sys.path.insert(0, str(ONLINE))
 
 import build_online_apk as adapter

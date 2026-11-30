@@ -10,9 +10,8 @@ import hashlib
 from pathlib import Path
 
 
-ONLINE_UPDATER = Path(
-    r"D:\Project\魔女兵器在线版\android-client\src\com\codex\witchweapon\AssetUpdateManager.java"
-)
+ONLINE_UPDATER = (Path(__file__).resolve().parent.parent / "online" / "android-client"
+                  / "src" / "com" / "codex" / "witchweapon" / "AssetUpdateManager.java")
 ONLINE_UPDATER_SHA256 = (
     "b375b2965a71dec9aa421dd72e94330a8ec7f58f7e7abb51a50756f055b104cc"
 )

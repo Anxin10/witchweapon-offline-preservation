@@ -8,7 +8,7 @@ import zipfile
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
-sys.path.insert(0, r'D:\Project\魔女兵器工程恢复\本地模式客户端')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'local-mode'))
 import build_preserved_battle_v111_apk as builder
 import build_server_list_v110_apk as dual
 import patch_local_mode_bridge as bridge
