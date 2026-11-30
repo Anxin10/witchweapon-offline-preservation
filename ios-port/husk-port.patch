@@ -14,17 +14,22 @@ index f8d2c65..bf67e6e 100755
  
  EPOXY_COMMIT=bf98587477fe68d07b93319ece7b40a7d0e2eabe
 diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
-index da8e595..8ac1d7a 100755
+index da8e595..a6c2876 100755
 --- a/scripts/package_ipa.sh
 +++ b/scripts/package_ipa.sh
-@@ -62,9 +62,16 @@ else
+@@ -62,9 +62,21 @@ else
  fi
  
  echo "==> building"
 +PORT_FLAGS=()
 +if [ -n "${WITCH_PORT_APK:-}" ]; then
 +    [ -f "$WITCH_PORT_APK" ] || { echo "Game APK not found: $WITCH_PORT_APK" >&2; exit 1; }
-+    PORT_FLAGS+=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=\$(inherited) WITCH_PORT")
++    CONDITIONS="\$(inherited) WITCH_PORT"
++    if [ -n "${WITCH_PORT_AOT:-}" ]; then
++        [ -d "$WITCH_PORT_AOT" ] || { echo "AOT directory not found" >&2; exit 1; }
++        CONDITIONS="$CONDITIONS WITCH_AOT"
++    fi
++    PORT_FLAGS+=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$CONDITIONS")
 +    PORT_FLAGS+=("WITCH_PORT=1")
 +fi
  xcodebuild -project "$HUSK_ROOT/src/app/Husk.xcodeproj" -scheme Husk \
@@ -34,18 +39,22 @@ index da8e595..8ac1d7a 100755
      build 2>&1 | tee "$DD/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
  
  # A failed build used to sail straight past this: the previous .app is still in
-@@ -78,6 +85,10 @@ if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
+@@ -78,6 +90,14 @@ if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
  fi
  
  APP="$DD/Build/Products/Release-iphoneos/Husk.app"
 +if [ -n "${WITCH_PORT_APK:-}" ]; then
 +    cp "$WITCH_PORT_APK" "$APP/witch-ios-intermediate.apk"
 +    /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 魔女兵器離線版' "$APP/Info.plist"
++    if [ -n "${WITCH_PORT_AOT:-}" ]; then
++        compgen -G "$WITCH_PORT_AOT/aot-*.dylib" >/dev/null || { echo "AOT libraries missing" >&2; exit 1; }
++        cp "$WITCH_PORT_AOT"/aot-*.dylib "$APP/Frameworks/"
++    fi
 +fi
  
  # The Java runtime in the app must be the one just built (build_java_runtime.sh): copied again here, and checked, so an IPA can
  # never carry an older one -- which looks exactly like Java fixes that did not work.
-@@ -137,7 +148,11 @@ fi
+@@ -137,7 +157,11 @@ fi
  # @rpath/libANGLE-shared.dylib". Everything else in this validation passed. A
  # check that covers one of two required libraries is a check that reports
  # success on a bundle that cannot launch.
@@ -58,7 +67,7 @@ index da8e595..8ac1d7a 100755
      if [ ! -f "$APP/Frameworks/$lib" ]; then
          echo "  MISSING  Frameworks/$lib" >&2
          rc=1
-@@ -148,8 +163,11 @@ for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib;
+@@ -148,8 +172,11 @@ for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib;
  done
  
  # Guest images, firmware, and blank disk seeds required by first launch.
@@ -96,16 +105,23 @@ index da6686e..a073085 100644
  }
 diff --git a/src/app/Husk/WitchPortView.swift b/src/app/Husk/WitchPortView.swift
 new file mode 100644
-index 0000000..599ca61
+index 0000000..4b1c86f
 --- /dev/null
 +++ b/src/app/Husk/WitchPortView.swift
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,31 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +import SwiftUI
 +
 +#if WITCH_PORT
 +/// Launches the bundled Android client inside this app's private data container.
 +struct WitchPortView: View {
++    init() {
++        #if WITCH_AOT
++        JITLess.enabled = true
++        #else
++        JITLess.enabled = false
++        #endif
++    }
 +    private let apk = Bundle.main.path(forResource: "witch-ios-intermediate", ofType: "apk")
 +    private let dataDirectory = FileManager.default.urls(for: .applicationSupportDirectory,
 +                                                          in: .userDomainMask)[0]
