@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 
 from prepare_legacy_core import prepare
+from patch_offline_entry import patch as patch_offline_entry
 
 BASELINE_SHA256 = '6c03fa14f8152d0e14d019ce98c11a0663d4127e82b080f7180541aa80c23c7b'
 
@@ -104,8 +105,13 @@ def build(apk: Path, output: Path, jdk: Path, android_jar: Path, r8: Path) -> No
             raise ValueError('Generated DEX duplicates primary classes: ' + ', '.join(sorted(collisions)))
         stage = work / 'stage'
         stage.mkdir()
+        with zipfile.ZipFile(apk) as original:
+            for member, data in patch_offline_entry(original).items():
+                target = stage / member
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
         shutil.copyfile(dex, stage / 'classes2.dex')
-        shutil.copytree(generated / 'assets', stage / 'assets')
+        shutil.copytree(generated / 'assets', stage / 'assets', dirs_exist_ok=True)
         for resource in (generated / 'resources').glob('*.json'):
             shutil.copyfile(resource, stage / resource.name)
         temporary_apk = work / 'intermediate.apk'
