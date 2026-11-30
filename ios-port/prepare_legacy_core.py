@@ -8,6 +8,7 @@ embedding app. Inputs are never edited.
 from pathlib import Path
 import argparse
 import shutil
+from patch_embedded_client import prepare_bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'online' / 'legacy-server'
@@ -28,6 +29,11 @@ def prepare(output: Path) -> None:
     shutil.copytree(SOURCE / 'src', sources, dirs_exist_ok=True)
     shutil.copytree(TRANSPORT, sources, dirs_exist_ok=True)
     shutil.copytree(SOURCE / 'resources', resources, dirs_exist_ok=True)
+    bridge = sources / 'com' / 'codex' / 'witchweapon' / 'LocalModeBridge.java'
+    prepare_bridge(bridge)
+    assets = output / 'assets' / 'ios-port'
+    assets.mkdir(parents=True)
+    shutil.copyfile(resources / 'offline_responses.json', assets / 'offline_responses.json')
     server = sources / 'com' / 'codex' / 'witchweapon' / 'StandaloneServer.java'
     text = server.read_text(encoding='utf-8')
     text = replace_once(text, 'import com.sun.net.httpserver.*;',
