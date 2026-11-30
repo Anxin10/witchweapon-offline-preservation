@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Prepare the preserved gameplay core for an Android transport.
+
+The generated sources retain the upstream request handler and game logic. The
+JDK-only HTTP listener is replaced by an exchange interface implemented by the
+embedding app. Inputs are never edited.
+"""
+from pathlib import Path
+import argparse
+import shutil
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / 'online' / 'legacy-server'
+TRANSPORT = ROOT / 'ios-port' / 'src'
+
+
+def replace_once(text: str, before: str, after: str) -> str:
+    if text.count(before) != 1:
+        raise ValueError('Unexpected upstream server source: ' + before)
+    return text.replace(before, after, 1)
+
+
+def prepare(output: Path) -> None:
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError('Output directory must be empty: ' + str(output))
+    sources = output / 'src'
+    resources = output / 'resources'
+    shutil.copytree(SOURCE / 'src', sources, dirs_exist_ok=True)
+    shutil.copytree(TRANSPORT, sources, dirs_exist_ok=True)
+    shutil.copytree(SOURCE / 'resources', resources, dirs_exist_ok=True)
+    server = sources / 'com' / 'codex' / 'witchweapon' / 'StandaloneServer.java'
+    text = server.read_text(encoding='utf-8')
+    text = replace_once(text, 'import com.sun.net.httpserver.*;',
+                        'import com.codex.witchweapon.transport.HttpExchange;')
+    text = replace_once(text, '    private StandaloneServer(Path responsePath, Path data, int port, String secret)',
+                        '    public StandaloneServer(Path responsePath, Path data, int port, String secret)')
+    text = replace_once(text, '    private void handle(HttpExchange e) throws IOException {',
+                        '    public void handle(HttpExchange e) throws IOException {')
+    marker = '    public static void main(String[] args) throws Exception {'
+    if text.count(marker) != 1:
+        raise ValueError('Unexpected upstream server entry point')
+    text = text[:text.index(marker)] + '}\n'
+    server.write_text(text, encoding='utf-8')
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    prepare(args.output)
+
+
+if __name__ == '__main__':
+    main()
