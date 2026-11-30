@@ -105,10 +105,10 @@ index da6686e..a073085 100644
  }
 diff --git a/src/app/Husk/WitchPortView.swift b/src/app/Husk/WitchPortView.swift
 new file mode 100644
-index 0000000..4b1c86f
+index 0000000..db51ea6
 --- /dev/null
 +++ b/src/app/Husk/WitchPortView.swift
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +import SwiftUI
 +
@@ -116,6 +116,7 @@ index 0000000..4b1c86f
 +/// Launches the bundled Android client inside this app's private data container.
 +struct WitchPortView: View {
 +    init() {
++        setenv("TL_OFFLINE_ONLY", "1", 1)
 +        #if WITCH_AOT
 +        JITLess.enabled = true
 +        #else
@@ -181,3 +182,153 @@ index 6f02bdc..3046390 100644
            GUEST="$SRCROOT/../../guests/phase0"
            if [ ! -f "$GUEST/vmlinuz-virt" ]; then
              echo "error: guest missing. Run ./scripts/fetch_phase0_guest.sh" >&2
+diff --git a/src/translation-layer-next/husk-tl-bionic-net.c b/src/translation-layer-next/husk-tl-bionic-net.c
+index cd469e2..6de7524 100644
+--- a/src/translation-layer-next/husk-tl-bionic-net.c
++++ b/src/translation-layer-next/husk-tl-bionic-net.c
+@@ -41,6 +41,39 @@ enum {
+     G_EAFNOSUPPORT = 97, G_ENOPROTOOPT = 92,
+ };
+ 
++/* A standalone offline game may use its own loopback and Unix sockets only. */
++static bool offline_only(void) { const char *value = getenv("TL_OFFLINE_ONLY"); return value && !strcmp(value, "1"); }
++static bool local_address(const struct sockaddr_storage *address)
++{
++    if (address->ss_family == AF_UNIX || address->ss_family == AF_UNSPEC) return true;
++    if (address->ss_family == AF_INET)
++        return (ntohl(((const struct sockaddr_in *)address)->sin_addr.s_addr) >> 24) == 127;
++    if (address->ss_family == AF_INET6) {
++        const struct in6_addr *ip = &((const struct sockaddr_in6 *)address)->sin6_addr;
++        if (IN6_IS_ADDR_LOOPBACK(ip)) return true;
++        return IN6_IS_ADDR_V4MAPPED(ip) && ip->s6_addr[12] == 127;
++    }
++    return false;
++}
++
++static bool local_name(const char *node)
++{
++    if (!node || !strcasecmp(node, "localhost")) return true;
++    struct in_addr v4; struct in6_addr v6;
++    return (inet_pton(AF_INET, node, &v4) == 1 && (ntohl(v4.s_addr) >> 24) == 127) ||
++           (inet_pton(AF_INET6, node, &v6) == 1 && (IN6_IS_ADDR_LOOPBACK(&v6) ||
++            (IN6_IS_ADDR_V4MAPPED(&v6) && v6.s6_addr[12] == 127)));
++}
++static bool local_ip(const void *addr, socklen_t len, int family)
++{
++    if (family == AF_INET && len == sizeof(struct in_addr)) return (ntohl(((const struct in_addr *)addr)->s_addr) >> 24) == 127;
++    if (family == AF_INET6 && len == sizeof(struct in6_addr)) {
++        const struct in6_addr *ip = addr;
++        return IN6_IS_ADDR_LOOPBACK(ip) || (IN6_IS_ADDR_V4MAPPED(ip) && ip->s6_addr[12] == 127);
++    }
++    return false;
++}
++
+ static int dom_to_darwin(int d)
+ {
+     switch (d) {
+@@ -200,6 +233,7 @@ static int b_bind(int fd, const void *g, socklen_t glen)
+     struct sockaddr_storage s;
+     socklen_t n = sa_to_darwin(g, glen, &s);
+     if (!n) { tl_set_guest_errno(G_EAFNOSUPPORT); return -1; }
++    if (offline_only() && !local_address(&s)) { tl_set_guest_errno(99 /* EADDRNOTAVAIL */); return -1; }
+     /* a short name made for an address (see sa_to_darwin) outlives the app's own unlink of the long path: a socket left there by an
+        earlier run goes first, as the app's unlink would have taken it */
+     if (s.ss_family == AF_UNIX) {
+@@ -217,6 +251,7 @@ static int b_connect(int fd, const void *g, socklen_t glen)
+     struct sockaddr_storage s;
+     socklen_t n = sa_to_darwin(g, glen, &s);
+     if (!n) { tl_set_guest_errno(G_EAFNOSUPPORT); return -1; }
++    if (offline_only() && !local_address(&s)) { tl_set_guest_errno(101 /* ENETUNREACH */); return -1; }
+     TL_ERRNO_BEGIN(); int r = connect(fd, (struct sockaddr *)&s, n); int e = errno; TL_ERRNO_END();
+     { char ip[64] = "?"; if (s.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&s)->sin_addr, ip, sizeof(ip)); NTRACE("connect(fd %d, %s) -> %d errno %d", fd, ip, r, e); }
+     return r;
+@@ -254,7 +289,8 @@ static long b___sendto_chk(int fd, const void *p, size_t n, size_t bl, int flags
+ static long b_sendto(int fd, const void *p, size_t n, int flags, const void *g, socklen_t glen)
+ {
+     struct sockaddr_storage s; socklen_t sl = 0;
+-    if (g) { sl = sa_to_darwin(g, glen, &s); if (!sl) { tl_set_guest_errno(G_EAFNOSUPPORT); return -1; } }
++    if (g) { sl = sa_to_darwin(g, glen, &s); if (!sl) { tl_set_guest_errno(G_EAFNOSUPPORT); return -1; }
++             if (offline_only() && !local_address(&s)) { tl_set_guest_errno(101 /* ENETUNREACH */); return -1; } }
+     TL_ERRNO_BEGIN(); long r = sendto(fd, p, n, msg_flags_to_darwin(flags), g ? (struct sockaddr *)&s : NULL, sl); TL_ERRNO_END(); return r;
+ }
+ static long b_recvfrom(int fd, void *p, size_t n, int flags, void *g, socklen_t *glen);
+@@ -282,6 +318,7 @@ static long b_sendmsg(int fd, const guest_msghdr *g, int flags)
+     if (g->name) {
+         m.msg_namelen = sa_to_darwin(g->name, g->namelen, &s);
+         if (!m.msg_namelen) { tl_set_guest_errno(G_EAFNOSUPPORT); return -1; }
++        if (offline_only() && !local_address(&s)) { tl_set_guest_errno(101 /* ENETUNREACH */); return -1; }
+         m.msg_name = &s;
+     }
+     m.msg_iov = g->iov; m.msg_iovlen = (int)g->iovlen;
+@@ -467,6 +504,7 @@ static int ai_flags_to_darwin(int f)
+ 
+ static int b_getaddrinfo(const char *node, const char *service, const guest_addrinfo *gh, guest_addrinfo **res)
+ {
++    if (offline_only() && !local_name(node)) { *res = NULL; return 8; /* EAI_NONAME */ }
+     struct addrinfo hints, *dres = NULL, *hp = NULL;
+     if (gh) {
+         memset(&hints, 0, sizeof(hints));
+@@ -524,6 +562,7 @@ static int b_getnameinfo(const void *g, socklen_t glen, char *host, socklen_t ho
+     if (flags & 4) f |= NI_NOFQDN;
+     if (flags & 8) f |= NI_NAMEREQD;
+     if (flags & 16) f |= NI_DGRAM;
++    if (offline_only()) f |= NI_NUMERICHOST;
+     return getnameinfo((struct sockaddr *)&s, n, host, hostlen, serv, servlen, f);
+ }
+ 
+@@ -532,6 +571,7 @@ typedef struct { char *h_name; char **h_aliases; int h_addrtype; int h_length; c
+ static __thread guest_hostent t_he;
+ static void *b_gethostbyname(const char *name)
+ {
++    if (offline_only() && !local_name(name)) return NULL;
+     struct hostent *h = gethostbyname(name);
+     if (!h) return NULL;
+     t_he.h_name = h->h_name; t_he.h_aliases = h->h_aliases; t_he.h_addrtype = dom_from_darwin(h->h_addrtype);
+@@ -541,7 +581,7 @@ static void *b_gethostbyname(const char *name)
+ static void *b_gethostbyaddr(const void *addr, socklen_t len, int type)
+ {
+     int d = dom_to_darwin(type);
+-    if (d < 0) return NULL;
++    if (d < 0 || (offline_only() && !local_ip(addr, len, d))) return NULL;
+     struct hostent *h = gethostbyaddr(addr, len, d);
+     if (!h) return NULL;
+     t_he.h_name = h->h_name; t_he.h_aliases = h->h_aliases; t_he.h_addrtype = dom_from_darwin(h->h_addrtype);
+@@ -585,12 +625,13 @@ static int he_finish(struct hostent *h, guest_hostent *out, char *buf, size_t bu
+ static int b_gethostbyname2_r(const char *name, int af, guest_hostent *out, char *buf, size_t buflen, guest_hostent **result, int *herr)
+ {
+     int d = dom_to_darwin(af);
+-    if (d < 0) { *result = NULL; if (herr) *herr = 1; return 0; }
++    if (d < 0 || (offline_only() && !local_name(name))) { *result = NULL; if (herr) *herr = 1; return 0; }
+     pthread_mutex_lock(&he_lock);
+     return he_finish(gethostbyname2(name, d), out, buf, buflen, result, herr);
+ }
+ static int b_gethostbyname_r(const char *name, guest_hostent *out, char *buf, size_t buflen, guest_hostent **result, int *herr)
+ {
++    if (offline_only() && !local_name(name)) { *result = NULL; if (herr) *herr = 1; return 0; }
+     pthread_mutex_lock(&he_lock);
+     return he_finish(gethostbyname(name), out, buf, buflen, result, herr);
+ }
+@@ -598,7 +639,7 @@ static int b_gethostbyaddr_r(const void *addr, socklen_t len, int type, guest_ho
+                              guest_hostent **result, int *herr)
+ {
+     int d = dom_to_darwin(type);
+-    if (d < 0) { *result = NULL; if (herr) *herr = 1; return 0; }
++    if (d < 0 || (offline_only() && !local_ip(addr, len, d))) { *result = NULL; if (herr) *herr = 1; return 0; }
+     pthread_mutex_lock(&he_lock);
+     return he_finish(gethostbyaddr(addr, len, d), out, buf, buflen, result, herr);
+ }
+diff --git a/src/translation-layer-next/husk-tl-dvm-web.m b/src/translation-layer-next/husk-tl-dvm-web.m
+index 0bb0cf3..24396ed 100644
+--- a/src/translation-layer-next/husk-tl-dvm-web.m
++++ b/src/translation-layer-next/husk-tl-dvm-web.m
+@@ -419,6 +419,10 @@ static void forget_hits(int wid)
+ NAT(W_create)
+ {
+     (void)self; (void)ret;
++    if (getenv("TL_OFFLINE_ONLY") && !strcmp(getenv("TL_OFFLINE_ONLY"), "1")) {
++        tl_log_line("web: disabled in offline mode");
++        return true;
++    }
+     int wid = a[0].i;
+     on_main(^{
+         if (!g_views) { g_views = [NSMutableDictionary dictionary]; g_pending = [NSMutableDictionary dictionary]; }
