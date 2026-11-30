@@ -1,0 +1,167 @@
+diff --git a/scripts/build_gpu_ios.sh b/scripts/build_gpu_ios.sh
+index f8d2c65..bf67e6e 100755
+--- a/scripts/build_gpu_ios.sh
++++ b/scripts/build_gpu_ios.sh
+@@ -18,8 +18,8 @@ HUSK_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ GPU="$HUSK_ROOT/third_party/gpu"
+ PREFIX="$HUSK_ROOT/build/ios-arm64/sysroot"
+ LOGS="$HUSK_ROOT/build/logs"
+-MESON=/opt/homebrew/bin/meson
+-NINJA=/opt/homebrew/bin/ninja
++MESON="$(command -v meson)"
++NINJA="$(command -v ninja)"
+ mkdir -p "$GPU" "$LOGS"
+ 
+ EPOXY_COMMIT=bf98587477fe68d07b93319ece7b40a7d0e2eabe
+diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
+index da8e595..8ac1d7a 100755
+--- a/scripts/package_ipa.sh
++++ b/scripts/package_ipa.sh
+@@ -62,9 +62,16 @@ else
+ fi
+ 
+ echo "==> building"
++PORT_FLAGS=()
++if [ -n "${WITCH_PORT_APK:-}" ]; then
++    [ -f "$WITCH_PORT_APK" ] || { echo "Game APK not found: $WITCH_PORT_APK" >&2; exit 1; }
++    PORT_FLAGS+=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=\$(inherited) WITCH_PORT")
++    PORT_FLAGS+=("WITCH_PORT=1")
++fi
+ xcodebuild -project "$HUSK_ROOT/src/app/Husk.xcodeproj" -scheme Husk \
+     -sdk iphoneos -configuration Release -derivedDataPath "$DD" \
+     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
++    "${PORT_FLAGS[@]}" \
+     build 2>&1 | tee "$DD/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+ 
+ # A failed build used to sail straight past this: the previous .app is still in
+@@ -78,6 +85,10 @@ if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
+ fi
+ 
+ APP="$DD/Build/Products/Release-iphoneos/Husk.app"
++if [ -n "${WITCH_PORT_APK:-}" ]; then
++    cp "$WITCH_PORT_APK" "$APP/witch-ios-intermediate.apk"
++    /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 魔女兵器離線版' "$APP/Info.plist"
++fi
+ 
+ # The Java runtime in the app must be the one just built (build_java_runtime.sh): copied again here, and checked, so an IPA can
+ # never carry an older one -- which looks exactly like Java fixes that did not work.
+@@ -137,7 +148,11 @@ fi
+ # @rpath/libANGLE-shared.dylib". Everything else in this validation passed. A
+ # check that covers one of two required libraries is a check that reports
+ # success on a bundle that cannot launch.
+-for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib; do
++LIBRARIES=(libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib)
++if [ -n "${WITCH_PORT_APK:-}" ]; then
++    LIBRARIES=(libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib)
++fi
++for lib in "${LIBRARIES[@]}"; do
+     if [ ! -f "$APP/Frameworks/$lib" ]; then
+         echo "  MISSING  Frameworks/$lib" >&2
+         rc=1
+@@ -148,8 +163,11 @@ for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib;
+ done
+ 
+ # Guest images, firmware, and blank disk seeds required by first launch.
+-for f in vmlinuz-virt initramfs-virt husk-jit.js \
+-         edk2-aarch64-code.fd lineage-efi-vars-seed.fd lineage-vdb-seed.qcow2; do
++RESOURCES=(vmlinuz-virt initramfs-virt husk-jit.js edk2-aarch64-code.fd lineage-efi-vars-seed.fd lineage-vdb-seed.qcow2)
++if [ -n "${WITCH_PORT_APK:-}" ]; then
++    RESOURCES=(husk-jit.js witch-ios-intermediate.apk java-runtime/husk-framework.dex java-runtime/framework-res.apk)
++fi
++for f in "${RESOURCES[@]}"; do
+     if [ ! -f "$APP/$f" ]; then
+         echo "  MISSING  $f" >&2
+         rc=1
+diff --git a/src/app/Husk/HuskApp.swift b/src/app/Husk/HuskApp.swift
+index da6686e..a073085 100644
+--- a/src/app/Husk/HuskApp.swift
++++ b/src/app/Husk/HuskApp.swift
+@@ -87,6 +87,9 @@ struct HuskApp: App {
+ 
+     var body: some Scene {
+         WindowGroup {
++            #if WITCH_PORT
++            WitchPortView()
++            #else
+             ContentView()
+                 // An APK shared to Husk, or opened in it from Files.
+                 .onOpenURL { url in
+@@ -95,6 +98,7 @@ struct HuskApp: App {
+                     if SigningCertificate.shared.handle(url) { return }   // husk://certificate from SideStore / AltStore
+                     if !AppClip.handle(url) { IncomingFiles.shared.receive(url) }
+                 }
++            #endif
+         }
+     }
+ }
+diff --git a/src/app/Husk/WitchPortView.swift b/src/app/Husk/WitchPortView.swift
+new file mode 100644
+index 0000000..599ca61
+--- /dev/null
++++ b/src/app/Husk/WitchPortView.swift
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++import SwiftUI
++
++#if WITCH_PORT
++/// Launches the bundled Android client inside this app's private data container.
++struct WitchPortView: View {
++    private let apk = Bundle.main.path(forResource: "witch-ios-intermediate", ofType: "apk")
++    private let dataDirectory = FileManager.default.urls(for: .applicationSupportDirectory,
++                                                          in: .userDomainMask)[0]
++        .appendingPathComponent("WitchWeapon", isDirectory: true).path
++
++    var body: some View {
++        Group {
++            if let apk {
++                TLUnityScreen(apk: apk, dataDir: dataDirectory, engine: .java)
++                    .ignoresSafeArea()
++            } else {
++                Text("找不到內建遊戲資料")
++            }
++        }
++        .onAppear { HuskOrientation.set(.landscape) }
++    }
++}
++#endif
+diff --git a/src/app/project.yml b/src/app/project.yml
+index 6f02bdc..3046390 100644
+--- a/src/app/project.yml
++++ b/src/app/project.yml
+@@ -143,26 +143,22 @@ targets:
+         embed: true
+         codeSign: true
+         link: false
+-      # MoltenVK, which Unreal Engine's Vulkan renderer runs on (Minecraft Dungeons). Built from
+-      # KhronosGroup/MoltenVK v1.4.2 with `make ios` (third_party/build/MoltenVK-1.4.2) and copied to
+-      # build/ios-arm64/lib. Embedded, not linked: the native runtime opens it by path when an Unreal game starts.
+-      - framework: ../../build/ios-arm64/lib/MoltenVK.xcframework
+-        embed: true
+-        codeSign: true
+-        link: false
+-      # The PS4 layer: Bachata-S4's core (branch husk) on husk-fex's FEXCore, as one dylib exporting husk_console_module_v1.
+-      # Built by scripts/build_ps4_ios.sh. Embedded, not linked: it needs iOS 17.4 and is opened by path only there
+-      # (PS4Store.moduleURL), by the console host (src/translation-layer-next/husk-console-host.c).
+-      - framework: ../../build/ios-arm64/lib/libhuskps4.dylib
+-        embed: true
+-        codeSign: true
+-        link: false
+     preBuildScripts:
+       - name: Stage guest image
+         # The Phase 0 guest is far too large for git, so it is fetched rather than
+         # vendored, and copied into the bundle at build time.
+         script: |
+           set -e
++          if [ "${WITCH_PORT:-0}" = 1 ]; then
++            DEST="$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
++            mkdir -p "$DEST"
++            JRT="$SRCROOT/../../build/java-runtime"
++            [ -f "$JRT/husk-framework.dex" ] || { echo "error: Java runtime missing" >&2; exit 1; }
++            rsync -a --delete "$JRT/" "$DEST/java-runtime/"
++            SYS="$SRCROOT/../../build/android-system"
++            if [ -d "$SYS/fonts" ]; then rsync -a --delete "$SYS/" "$DEST/android-system/"; fi
++            exit 0
++          fi
+           GUEST="$SRCROOT/../../guests/phase0"
+           if [ ! -f "$GUEST/vmlinuz-virt" ]; then
+             echo "error: guest missing. Run ./scripts/fetch_phase0_guest.sh" >&2
