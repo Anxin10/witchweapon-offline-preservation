@@ -6,9 +6,66 @@ import UnityPy
 
 PREFAB = 'assets/assetbundle/assets/resources/ui/prefab/login/loginmain.ab'
 SCENE = 'assets/assetbundle/scene/loginfromal.ab'
+LUA_BUNDLE = 'assets/assetbundle/lua/lua.ab'
 INDEX = 'assets/m.assets_list.txt'
 ENTRIES = ((PREFAB, None, 1014635688734296921, -5276754001437707263),
            (SCENE, 'BuildPlayer-LoginFromal', 413, 4442))
+AUTOLOGIN_TRIGGER = 'VideoManager.ClosePVToLoginFormal()'
+AUTOLOGIN_BEGIN = '-- BEGIN CODEX OFFLINE AUTOLOGIN'
+AUTOLOGIN_LUA = """-- BEGIN CODEX OFFLINE AUTOLOGIN
+do
+    local ok, err = pcall(function()
+        require 'tolua.reflection'
+        tolua.loadassembly('Assembly-CSharp')
+        local kind = typeof('WaterBell.ProjX.Data.Local.UserAccCacheMngr')
+        local flags = 65535
+        local manager = tolua.gettypemethod(kind, 'GetInstance', flags):Call()
+        local stringType = typeof('System.String')
+        local setLast = tolua.gettypemethod(kind, 'SetLastLoginAccCache', flags,
+            System.Type.DefaultBinder,
+            {stringType, stringType, stringType, stringType}, nil)
+        setLast:Call(manager, 'offline-local', 'offline-local', '3', '')
+        tolua.gettypemethod(kind, 'AddLastLoginAccCache', flags):Call(manager)
+        UnityEngine.Debug.Log('WWR_OFFLINE_AUTOLOGIN_SEEDED')
+    end)
+    if not ok then UnityEngine.Debug.LogError('WWR_OFFLINE_AUTOLOGIN_ERR ' .. tostring(err)) end
+end
+-- END CODEX OFFLINE AUTOLOGIN
+"""
+
+
+def _patch_lua_autologin(raw: bytes) -> bytes:
+    bundle = UnityPy.load(raw)
+    changed = 0
+    for obj in bundle.objects:
+        if obj.type.name != 'TextAsset':
+            continue
+        tree = obj.read_typetree()
+        if tree.get('m_Name') != 'init.lua':
+            continue
+        changed += 1
+        script = tree['m_Script']
+        text = script.decode('utf-8') if isinstance(script, bytes) else script
+        if text.count(AUTOLOGIN_TRIGGER) != 1 or AUTOLOGIN_BEGIN in text:
+            raise ValueError('Unexpected init.lua autologin trigger state')
+        patched = text.replace(AUTOLOGIN_TRIGGER, AUTOLOGIN_LUA + AUTOLOGIN_TRIGGER, 1)
+        tree['m_Script'] = patched.encode('utf-8') if isinstance(script, bytes) else patched
+        obj.save_typetree(tree)
+    if changed != 1:
+        raise ValueError('Expected exactly one init.lua TextAsset')
+    data = bundle.file.save(packer='original')
+    again = UnityPy.load(data)
+    verified = False
+    for obj in again.objects:
+        if obj.type.name == 'TextAsset':
+            tree = obj.read_typetree()
+            if tree.get('m_Name') == 'init.lua':
+                s = tree['m_Script']
+                t = s.decode('utf-8') if isinstance(s, bytes) else s
+                verified = AUTOLOGIN_BEGIN in t
+    if not verified:
+        raise ValueError('Autologin patch did not survive lua.ab serialization')
+    return data
 
 
 def patch(apk: zipfile.ZipFile) -> dict[str, bytes]:
@@ -34,6 +91,7 @@ def patch(apk: zipfile.ZipFile) -> dict[str, bytes]:
         if after[button_id].read_typetree().get('m_IsActive') is not True:
             raise ValueError('Offline entry did not survive serialization')
         changed[member] = data
+    changed[LUA_BUNDLE] = _patch_lua_autologin(apk.read(LUA_BUNDLE))
     lines = apk.read(INDEX).decode('utf-8').splitlines()
     for member, data in changed.items():
         name = '/' + member.removeprefix('assets/assetbundle/')

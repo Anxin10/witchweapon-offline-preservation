@@ -14,7 +14,7 @@ index f8d2c65..bf67e6e 100755
  
  EPOXY_COMMIT=bf98587477fe68d07b93319ece7b40a7d0e2eabe
 diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
-index da8e595..a6c2876 100755
+index da8e595..bc147b5 100755
 --- a/scripts/package_ipa.sh
 +++ b/scripts/package_ipa.sh
 @@ -62,9 +62,21 @@ else
@@ -39,7 +39,7 @@ index da8e595..a6c2876 100755
      build 2>&1 | tee "$DD/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
  
  # A failed build used to sail straight past this: the previous .app is still in
-@@ -78,6 +90,14 @@ if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
+@@ -78,6 +90,17 @@ if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
  fi
  
  APP="$DD/Build/Products/Release-iphoneos/Husk.app"
@@ -48,13 +48,16 @@ index da8e595..a6c2876 100755
 +    /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName 魔女兵器離線版' "$APP/Info.plist"
 +    if [ -n "${WITCH_PORT_AOT:-}" ]; then
 +        compgen -G "$WITCH_PORT_AOT/aot-*.dylib" >/dev/null || { echo "AOT libraries missing" >&2; exit 1; }
++        # DerivedData can retain dylibs from older AOT revisions. They are not
++        # used by this build but would all be re-signed on the device.
++        find "$APP/Frameworks" -maxdepth 1 -name 'aot-*.dylib' -type f -delete
 +        cp "$WITCH_PORT_AOT"/aot-*.dylib "$APP/Frameworks/"
 +    fi
 +fi
  
  # The Java runtime in the app must be the one just built (build_java_runtime.sh): copied again here, and checked, so an IPA can
  # never carry an older one -- which looks exactly like Java fixes that did not work.
-@@ -137,7 +157,11 @@ fi
+@@ -137,7 +160,11 @@ fi
  # @rpath/libANGLE-shared.dylib". Everything else in this validation passed. A
  # check that covers one of two required libraries is a check that reports
  # success on a bundle that cannot launch.
@@ -67,7 +70,7 @@ index da8e595..a6c2876 100755
      if [ ! -f "$APP/Frameworks/$lib" ]; then
          echo "  MISSING  Frameworks/$lib" >&2
          rc=1
-@@ -148,8 +172,11 @@ for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib;
+@@ -148,8 +175,11 @@ for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib;
  done
  
  # Guest images, firmware, and blank disk seeds required by first launch.
@@ -392,6 +395,18 @@ index cd469e2..a79b123 100644
      pthread_mutex_lock(&he_lock);
      return he_finish(gethostbyaddr(addr, len, d), out, buf, buflen, result, herr);
  }
+diff --git a/src/translation-layer-next/husk-tl-bionic.c b/src/translation-layer-next/husk-tl-bionic.c
+index c2faf0b..5c82de0 100644
+--- a/src/translation-layer-next/husk-tl-bionic.c
++++ b/src/translation-layer-next/husk-tl-bionic.c
+@@ -746,6 +746,7 @@ static void *bionic_dlsym(void *handle, const char *name)
+         void *tl_ld_sym_deep(tl_lib *lib, const char *name, tl_lib **found_in);
+         r = tl_ld_sym_deep((tl_lib *)handle, name, NULL);
+     }
++    if (r && handle != (void *)-1L) { void *ip = tl_ld_interposed(name); if (ip) r = ip; }
+     if (getenv("TL_DL_TRACE")) tl_log_line("dl: dlsym(%s) -> %s", name, r ? "found" : "missing");
+     if (!r) dl_fail("undefined symbol: %s", name);
+     return r;
 diff --git a/src/translation-layer-next/husk-tl-dvm-web.m b/src/translation-layer-next/husk-tl-dvm-web.m
 index 0bb0cf3..24396ed 100644
 --- a/src/translation-layer-next/husk-tl-dvm-web.m
@@ -408,10 +423,22 @@ index 0bb0cf3..24396ed 100644
      on_main(^{
          if (!g_views) { g_views = [NSMutableDictionary dictionary]; g_pending = [NSMutableDictionary dictionary]; }
 diff --git a/src/translation-layer-next/husk-tl-ld.c b/src/translation-layer-next/husk-tl-ld.c
-index 01c5d6c..7cb34f4 100644
+index 01c5d6c..13b86d4 100644
 --- a/src/translation-layer-next/husk-tl-ld.c
 +++ b/src/translation-layer-next/husk-tl-ld.c
-@@ -1232,7 +1232,8 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
+@@ -544,6 +544,11 @@ void tl_ld_interpose(const char *name, void *fn)
+ {
+     if (g_ninterpose < MAX_INTERPOSE) { snprintf(g_interpose[g_ninterpose].name, sizeof(g_interpose[0].name), "%s", name); g_interpose[g_ninterpose++].fn = fn; }
+ }
++void *tl_ld_interposed(const char *name)
++{
++    for (int i = 0; i < g_ninterpose; i++) if (!strcmp(g_interpose[i].name, name)) return g_interpose[i].fn;
++    return NULL;
++}
+ 
+ /*
+  * The C++ runtime's exception machinery. Geometry Dash carries its own copy and exports it; Geode and its mods are built
+@@ -1232,7 +1237,8 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
   * guest code that does that computes with a zero at some random point and dies
   * with an address of 0xfffffffffffffff0.
   *
@@ -421,7 +448,7 @@ index 01c5d6c..7cb34f4 100644
   * names it is replaced by a branch to a small stub that works on a "virtual x18"
   * kept in the thread's own TSD array, which the kernel does not touch: the stub
   * loads the virtual value into a scratch register, runs the original instruction
-@@ -1248,7 +1249,7 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
+@@ -1248,7 +1254,7 @@ static uint8_t *svc_stub(tl_lib *L, const uint8_t *site_rx)
   * tbz become a test of the loaded value that branches on to the original target,
   * and `br x18` jumps through a scratch register.
   */
@@ -430,7 +457,7 @@ index 01c5d6c..7cb34f4 100644
  
  static int64_t g_vx18_off = -1;     /* byte offset of the virtual-x18 slot from the TSD base */
  
-@@ -1394,12 +1395,48 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
+@@ -1394,12 +1400,48 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
          EMIT(e_str0(S, T));
          EMIT(e_ldur(T, -8)); EMIT(e_ldur(S, -16));
          EMIT_B(back);
@@ -483,19 +510,124 @@ index 01c5d6c..7cb34f4 100644
      } else if ((insn & 0x7E000000u) == 0x34000000u || (insn & 0x7E000000u) == 0x36000000u) {   /* cbz, cbnz, tbz, tbnz */
          bool is_tb = (insn & 0x7E000000u) == 0x36000000u;
          int64_t imm = is_tb ? (int64_t)((insn >> 5) & 0x3FFFu) : (int64_t)((insn >> 5) & 0x7FFFFu);
+@@ -2518,6 +2560,35 @@ static tl_lib *map_library(const char *name, uint8_t *file, size_t flen)
+                 if (flags[p] & TL_PAGE_X) continue;
+                 if (!mix[p]) { mix[p] = 1; n_mixed++; }
+             }
++            /* Older NDK linkers (GNU ld / gold) place .eh_frame_hdr, .eh_frame and .gcc_except_table
++             * at the tail of the executable PT_LOAD. Copy those non-code pages into the writable
++             * data copy too so aot_fix_cxx_unwind can slide them and LSDA typeinfo matches L->dup. */
++            const uint32_t PT_EH = 0x6474e550u;
++            for (unsigned i = 0; i < eh->e_phnum; i++) {
++                if (phs[i].p_type != PT_EH || !phs[i].p_memsz) continue;
++                uint64_t eh_lo = phs[i].p_vaddr, eh_hi = eh_lo + phs[i].p_memsz;
++                for (unsigned j = 0; j < eh->e_phnum; j++) {
++                    if (phs[j].p_type != PT_LOAD_ || !(phs[j].p_flags & PF_X_)) continue;
++                    uint64_t seg_lo = phs[j].p_vaddr, seg_hi = seg_lo + phs[j].p_filesz;
++                    if (eh_lo >= seg_lo && eh_lo < seg_hi) {
++                        if (seg_hi > eh_hi) eh_hi = seg_hi;
++                        break;
++                    }
++                }
++                if (eh_lo < base_vaddr) continue;
++                size_t p0 = (size_t)((eh_lo - base_vaddr) / PAGE);
++                size_t p1 = (size_t)((eh_hi - base_vaddr + PAGE - 1) / PAGE);
++                if (p1 > npages) p1 = npages;
++                for (size_t p = p0; p < p1; p++) {
++                    if (mix[p]) continue;
++                    uint64_t plo = base_vaddr + p * PAGE, phi = plo + PAGE;
++                    bool has_code = false;
++                    for (int r = 0; r < ncode; r++) {
++                        if (code[r].vaddr < phi && code[r].vaddr + code[r].size > plo) { has_code = true; break; }
++                    }
++                    if (!has_code) { mix[p] = 1; n_mixed++; }
++                }
++            }
+         }
+     }
+     if (n_mixed) tl_log_line("ld: %s: %zu page%s hold%s code and writable data both (built for 4 KiB pages), so its %zu data page%s "
 diff --git a/src/translation-layer-next/husk-tl-ld.h b/src/translation-layer-next/husk-tl-ld.h
-index 0af5802..551602f 100644
+index 0af5802..3d0097b 100644
 --- a/src/translation-layer-next/husk-tl-ld.h
 +++ b/src/translation-layer-next/husk-tl-ld.h
-@@ -158,7 +158,7 @@ bool tl_ld_aot_build(const char *name, const uint8_t *file, size_t flen, tl_ld_a
+@@ -49,6 +49,7 @@ const struct tl_zip *tl_ld_apk_at(int index);
+ 
+ /* Bind every later import of `name` to `fn` instead of the library that defines it (the original is still reachable with tl_ld_sym). Call before the libraries load. */
+ void tl_ld_interpose(const char *name, void *fn);
++void *tl_ld_interposed(const char *name);
+ 
+ /* Whether one of the APKs carries this arm64 library (an engine is told by the libraries it ships). */
+ bool tl_ld_has_lib(const char *name);
+@@ -158,7 +159,7 @@ bool tl_ld_aot_build(const char *name, const uint8_t *file, size_t flen, tl_ld_a
  /* What a dylib made from a library records about it (section __TEXT,__husk_manifest), so the loader only imports a dylib that was
   * made from this exact file by a compatible loader. */
  #define TL_AOT_MAGIC   "HUSKAOT1"
 -#define TL_AOT_VERSION 10u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
-+#define TL_AOT_VERSION 12u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
++#define TL_AOT_VERSION 13u         /* bump whenever the rewrites or the dylib's layout change: an old dylib must not be imported */
  typedef struct tl_aot_manifest {
      char magic[8];
      uint32_t version, page;            /* TL_AOT_VERSION; 16384 */
+diff --git a/src/translation-layer-next/husk-tl-sdl-apps.c b/src/translation-layer-next/husk-tl-sdl-apps.c
+index c9cbecf..e317299 100644
+--- a/src/translation-layer-next/husk-tl-sdl-apps.c
++++ b/src/translation-layer-next/husk-tl-sdl-apps.c
+@@ -132,18 +132,53 @@ static const tl_jhle k_love[] = {
+  * off, LuaJIT runs its interpreter, and that is what a game gets. Each new Lua state is switched off as the standard libraries are opened.
+  */
+ static void (*g_real_openlibs)(void *L);
++static void (*g_real_tolua_openlibs)(void *L);
++static void *(*g_real_newstate)(void);
+ static int (*g_jit_setmode)(void *L, int idx, int mode);
++static void luajit_disable(void *L)
++{
++    if (!L) return;
++    if (!g_jit_setmode) g_jit_setmode = tl_ld_sym(NULL, "luaJIT_setmode");
++    if (g_jit_setmode) {
++        g_jit_setmode(L, 0, 0 /* LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF */);
++        tl_log_line("luajit: JIT disabled (interpreter-only mode)");
++    }
++}
+ static void luajit_openlibs(void *L)
+ {
+     if (!g_real_openlibs) g_real_openlibs = tl_ld_sym(NULL, "luaL_openlibs");
+-    if (!g_jit_setmode) g_jit_setmode = tl_ld_sym(NULL, "luaJIT_setmode");
+     if (g_real_openlibs) g_real_openlibs(L);
+-    if (g_jit_setmode) g_jit_setmode(L, 0, 0 /* LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF */);
++    luajit_disable(L);
++}
++static void luajit_tolua_openlibs(void *L)
++{
++    if (!g_real_tolua_openlibs) g_real_tolua_openlibs = tl_ld_sym(NULL, "tolua_openlibs");
++    if (g_real_tolua_openlibs) g_real_tolua_openlibs(L);
++    luajit_disable(L);
++}
++static void *luajit_newstate(void)
++{
++    if (!g_real_newstate) g_real_newstate = tl_ld_sym(NULL, "luaL_newstate");
++    void *L = g_real_newstate ? g_real_newstate() : NULL;
++    luajit_disable(L);
++    return L;
++}
++static int luajit_setmode_guard(void *L, int idx, int mode)
++{
++    if (!g_jit_setmode) g_jit_setmode = tl_ld_sym(NULL, "luaJIT_setmode");
++    if ((mode & 0xff) == 0 && (mode & 0x0100)) return 0; /* block LUAJIT_MODE_ENGINE | LUAJIT_MODE_ON */
++    return g_jit_setmode ? g_jit_setmode(L, idx, mode) : 0;
+ }
+ 
+ /* The same for any app (the Java runtime's), when there is no executable memory at all (JIT-less mode): LuaJIT's machine code
+  * could never run, and its answer to the refused mprotect is a panic. */
+-void tl_luajit_interpreter_only(void) { tl_ld_interpose("luaL_openlibs", (void *)luajit_openlibs); }
++void tl_luajit_interpreter_only(void)
++{
++    tl_ld_interpose("luaL_openlibs", (void *)luajit_openlibs);
++    tl_ld_interpose("tolua_openlibs", (void *)luajit_tolua_openlibs);
++    tl_ld_interpose("luaL_newstate", (void *)luajit_newstate);
++    tl_ld_interpose("luaJIT_setmode", (void *)luajit_setmode_guard);
++}
+ 
+ /* ------------------------------------------------------------------ install */
+ 
 diff --git a/tools/regress/witch-queue-test.sh b/tools/regress/witch-queue-test.sh
 new file mode 100755
 index 0000000..2ad621f

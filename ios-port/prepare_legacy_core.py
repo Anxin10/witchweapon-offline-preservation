@@ -48,11 +48,24 @@ def prepare(output: Path) -> None:
                         '    public StandaloneServer(Path responsePath, Path data, int port, String secret)')
     text = replace_once(text, '    private void handle(HttpExchange e) throws IOException {',
                         '    public void handle(HttpExchange e) throws IOException {')
+    text = replace_once(text, 'catch (Exception ex) { System.err.println("INTERNAL_ERROR " + ex.getClass().getSimpleName()); reply = error(500,"internal_error"); }',
+                        'catch (Exception ex) { System.err.println("INTERNAL_ERROR " + ex.getClass().getSimpleName() + ": " + ex.getMessage()); ex.printStackTrace(System.err); reply = error(500,"internal_error"); }')
     marker = '    public static void main(String[] args) throws Exception {'
     if text.count(marker) != 1:
         raise ValueError('Unexpected upstream server entry point')
     text = text[:text.index(marker)] + '}\n'
     server.write_text(text, encoding='utf-8')
+    atomic_file = sources / 'com' / 'codex' / 'witchweapon' / 'host' / 'AtomicFile.java'
+    af_text = atomic_file.read_text(encoding='utf-8')
+    af_text = replace_once(af_text,
+        '        if(!Files.getFileStore(directory).supportsFileAttributeView("posix"))return;\n'
+        '        try(FileChannel channel=FileChannel.open(directory,StandardOpenOption.READ)){\n'
+        '            channel.force(true);\n'
+        '        }',
+        '        try(FileChannel channel=FileChannel.open(directory,StandardOpenOption.READ)){\n'
+        '            channel.force(true);\n'
+        '        } catch (IOException | SecurityException ignored) { }')
+    atomic_file.write_text(af_text, encoding='utf-8')
 
 
 def main() -> None:
