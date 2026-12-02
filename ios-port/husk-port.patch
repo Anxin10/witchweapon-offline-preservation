@@ -14,7 +14,7 @@ index f8d2c65..bf67e6e 100755
  
  EPOXY_COMMIT=bf98587477fe68d07b93319ece7b40a7d0e2eabe
 diff --git a/scripts/package_ipa.sh b/scripts/package_ipa.sh
-index da8e595..bc147b5 100755
+index da8e595..bff5892 100755
 --- a/scripts/package_ipa.sh
 +++ b/scripts/package_ipa.sh
 @@ -62,9 +62,21 @@ else
@@ -84,6 +84,104 @@ index da8e595..bc147b5 100755
      if [ ! -f "$APP/$f" ]; then
          echo "  MISSING  $f" >&2
          rc=1
+@@ -201,7 +231,18 @@ if [ "$TROLLSTORE" = true ]; then
+ fi
+ SAPP="$STAGE/Payload/$(basename "$APP")"
+ sign() { codesign --force --sign - --timestamp=none "$@"; }
+-find "$SAPP" -name "*.dylib" -not -path "*/Frameworks/*.framework/*" | while read -r f; do sign "$f"; done
++find "$SAPP" -name "*.dylib" -not -path "*/Frameworks/*.framework/*" | while read -r f; do
++    case "$(basename "$f")" in
++        aot-*.dylib)
++            # LiveContainer's signer uses SHA-1 and SHA-256. Reserve space for
++            # both directories and its CMS signature before the phone signs.
++            sign --digest-algorithm=sha1,sha256 "$f"
++            python3 "$HUSK_ROOT/scripts/reserve_signing_space.py" "$f"
++            codesign --verify "$f"
++            ;;
++        *) sign "$f" ;;
++    esac
++done
+ for fw in "$SAPP"/Frameworks/*.framework; do [ -d "$fw" ] && sign "$fw"; done
+ for ex in "$SAPP"/PlugIns/*.appex; do [ -d "$ex" ] && sign "$ex"; done
+ sign --entitlements "$ENT" "$SAPP"
+diff --git a/scripts/reserve_signing_space.py b/scripts/reserve_signing_space.py
+new file mode 100644
+index 0000000..611b7c4
+--- /dev/null
++++ b/scripts/reserve_signing_space.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++"""Reserve room for a device signer while retaining a valid ad-hoc Mach-O signature."""
++import hashlib
++import struct
++import sys
++from pathlib import Path
++
++EXTRA = 128 * 1024
++
++
++def reserve(path: Path) -> None:
++    data = bytearray(path.read_bytes())
++    magic, _, _, _, count, commands_size, _, _ = struct.unpack_from('<IiiIIIII', data)
++    if magic != 0xfeedfacf or 32 + commands_size > len(data):
++        raise ValueError(f'{path}: expected a thin little-endian 64-bit Mach-O')
++    pos, link, sign = 32, None, None
++    for _ in range(count):
++        command, size = struct.unpack_from('<II', data, pos)
++        if size < 8 or pos + size > 32 + commands_size:
++            raise ValueError(f'{path}: invalid load command')
++        if command == 0x19 and data[pos+8:pos+24].rstrip(b'\0') == b'__LINKEDIT':
++            link = pos
++        if command == 0x1d:
++            sign = pos
++        pos += size
++    if link is None or sign is None:
++        raise ValueError(f'{path}: missing signature or link-edit segment')
++    fileoff, filesize = struct.unpack_from('<QQ', data, link + 40)
++    dataoff, datasize = struct.unpack_from('<II', data, sign + 8)
++    if fileoff + filesize != len(data) or dataoff + datasize != len(data):
++        raise ValueError(f'{path}: signature is not at end of file')
++    super_magic, super_size, slots = struct.unpack_from('>III', data, dataoff)
++    if super_magic != 0xfade0cc0 or super_size > datasize or slots > 64:
++        raise ValueError(f'{path}: invalid signature superblob')
++    directories = []
++    for i in range(slots):
++        slot, offset = struct.unpack_from('>II', data, dataoff + 12 + i * 8)
++        start = dataoff + offset
++        if start + 8 > dataoff + super_size:
++            raise ValueError(f'{path}: invalid signature slot')
++        if slot == 0x10000 and struct.unpack_from('>I', data, start + 4)[0] > 8:
++            raise ValueError(f'{path}: refusing to modify a non-ad-hoc signature')
++        if struct.unpack_from('>I', data, start)[0] != 0xfade0c02:
++            continue
++        if start + 40 > dataoff + super_size:
++            raise ValueError(f'{path}: invalid code directory')
++        flags = struct.unpack_from('>I', data, start + 12)[0]
++        hash_offset = struct.unpack_from('>I', data, start + 16)[0]
++        code_slots, code_limit = struct.unpack_from('>II', data, start + 28)
++        hash_size, hash_type, _, page_shift = struct.unpack_from('BBBB', data, start + 36)
++        if not (flags & 2) or not code_slots or not page_shift or hash_type not in (1, 2, 3):
++            raise ValueError(f'{path}: unsupported code directory')
++        if code_limit != dataoff or max(link + 56, sign + 16) > (1 << page_shift):
++            raise ValueError(f'{path}: load commands require more than the first code-page hash')
++        if start + hash_offset + hash_size > dataoff + super_size:
++            raise ValueError(f'{path}: code hash outside signature')
++        directories.append((start + hash_offset, hash_size, hash_type, page_shift, code_limit))
++    if not directories:
++        raise ValueError(f'{path}: no ad-hoc code directory')
++    struct.pack_into('<Q', data, link + 32, (filesize + EXTRA + 16383) & ~16383)
++    struct.pack_into('<Q', data, link + 48, filesize + EXTRA)
++    struct.pack_into('<I', data, sign + 12, datasize + EXTRA)
++    for offset, size, kind, shift, limit in directories:
++        digest = (hashlib.sha1 if kind == 1 else hashlib.sha256)(data[:min(1 << shift, limit)]).digest()
++        data[offset:offset + size] = digest[:size]
++    data.extend(b'\0' * EXTRA)
++    path.write_bytes(data)
++
++
++if __name__ == '__main__':
++    for argument in sys.argv[1:]:
++        reserve(Path(argument))
 diff --git a/src/app/Husk/HuskApp.swift b/src/app/Husk/HuskApp.swift
 index da6686e..a073085 100644
 --- a/src/app/Husk/HuskApp.swift
