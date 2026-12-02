@@ -39,11 +39,16 @@ final class LocalSave {
     private static final long ROLE_EXP_PER_CLEAR=5L;
     private static final SecureRandom ROLE_ID_RANDOM=new SecureRandom();
     private final AtomicFile file;
+    private final JSONObject offlineStarterCatalog;
     private JSONObject state;
     // Immutable startup catalog, retained so a reward that levels the role can
     // update the AP cap in that same atomic save rather than on the next replay.
     private JSONObject staminaCatalog;
-    LocalSave(File dir){file=new AtomicFile(new File(dir,"offline_save_v1.json"));}
+    LocalSave(File dir){this(dir,null);}
+    LocalSave(File dir,JSONObject offlineStarterCatalog){
+        file=new AtomicFile(new File(dir,"offline_save_v1.json"));
+        this.offlineStarterCatalog=offlineStarterCatalog;
+    }
     private void loadExistingForAdmin() throws Exception {
         // The ordinary game routes create a first save on demand. Merely viewing
         // an account in the admin UI must never perform that creation, including
@@ -79,6 +84,19 @@ final class LocalSave {
             s.put("stamina",200L);s.put("activityStamina",0L);
             s.put("wins",0);s.put("attempts",0);
             s.put("stage",STAGE);s.put("stars",0);s.put("createdAt",System.currentTimeMillis());
+            if(offlineStarterCatalog!=null){
+                LocalEconomy.init(s,offlineStarterCatalog);
+                JSONObject bag=s.getJSONObject("items");
+                JSONObject items=offlineStarterCatalog.getJSONObject("items");
+                org.json.JSONArray materials=offlineStarterCatalog.getJSONArray("offlineStarterMaterialIds");
+                for(int i=0;i<materials.length();i++){
+                    String id=materials.getString(i);
+                    long cap=items.getJSONObject(id).getLong("max_stack");
+                    if(cap<=0)throw new IOException("Invalid starter material cap: "+id);
+                    bag.put(id,cap);
+                }
+                s.put("offlineStarterMaterialsGranted",true);
+            }
             commit(s);
         }
     }
