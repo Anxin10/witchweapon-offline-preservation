@@ -505,8 +505,29 @@ index c2faf0b..5c82de0 100644
      if (getenv("TL_DL_TRACE")) tl_log_line("dl: dlsym(%s) -> %s", name, r ? "found" : "missing");
      if (!r) dl_fail("undefined symbol: %s", name);
      return r;
+diff --git a/src/translation-layer-next/husk-tl-dvm-android.c b/src/translation-layer-next/husk-tl-dvm-android.c
+index 952c67c..fcb0178 100644
+--- a/src/translation-layer-next/husk-tl-dvm-android.c
++++ b/src/translation-layer-next/husk-tl-dvm-android.c
+@@ -274,7 +274,15 @@ NAT(N_density) { (void)self; (void)a; *ret = F(A.cfg.density > 0 ? A.cfg.density
+ NAT(N_requestRender) { (void)self; (void)a; (void)ret; atomic_store(&A.render_requested, true); return true; }
+ NAT(N_setContentView) { (void)self; (void)ret; A.content = a[0].l; return true; }
+ NAT(N_vibrate) { (void)self; (void)a; (void)ret; if (A.cfg.vibrate) A.cfg.vibrate((int)a[0].j); return true; }
+-NAT(N_openUrl) { (void)self; (void)ret; const char *u = tl_jni_string(a[0].l); tl_log_line("javaapp: open %s", u ? u : "?"); if (A.cfg.open_url && u) A.cfg.open_url(u); return true; }
++NAT(N_openUrl) {
++    (void)self; (void)ret;
++    const char *offline = getenv("TL_OFFLINE_ONLY");
++    if (offline && !strcmp(offline, "1")) { tl_log_line("javaapp: external URL disabled in offline mode"); return true; }
++    const char *u = tl_jni_string(a[0].l);
++    tl_log_line("javaapp: open %s", u ? u : "?");
++    if (A.cfg.open_url && u) A.cfg.open_url(u);
++    return true;
++}
+ NAT(N_exit) { (void)self; (void)a; (void)ret; tl_log_line("javaapp: the app finished"); atomic_store(&A.ended, true); return true; }
+ NAT(N_uptimeNanos) { (void)self; (void)a; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); *ret = J((int64_t)t.tv_sec * 1000000000ll + t.tv_nsec); return true; }
+ NAT(N_pollInput)
 diff --git a/src/translation-layer-next/husk-tl-dvm-web.m b/src/translation-layer-next/husk-tl-dvm-web.m
-index 0bb0cf3..24396ed 100644
+index 0bb0cf3..482febc 100644
 --- a/src/translation-layer-next/husk-tl-dvm-web.m
 +++ b/src/translation-layer-next/husk-tl-dvm-web.m
 @@ -419,6 +419,10 @@ static void forget_hits(int wid)
@@ -520,6 +541,19 @@ index 0bb0cf3..24396ed 100644
      int wid = a[0].i;
      on_main(^{
          if (!g_views) { g_views = [NSMutableDictionary dictionary]; g_pending = [NSMutableDictionary dictionary]; }
+@@ -624,6 +628,12 @@ static void forget_hits(int wid)
+         id<WKURLSchemeTask> task = g_pending[@(call)];
+         if (!task) return;
+         if (status == 0) {
++            const char *offline = getenv("TL_OFFLINE_ONLY");
++            if (offline && !strcmp(offline, "1")) {
++                [g_pending removeObjectForKey:@(call)];
++                [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorNotConnectedToInternet userInfo:nil]];
++                return;
++            }
+             /* not the app's: fetch the real URL (reason) and hand that over */
+             NSURL *real = reason ? [NSURL URLWithString:reason] : nil;
+             if (!real) { [g_pending removeObjectForKey:@(call)]; [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorFileDoesNotExist userInfo:nil]]; return; }
 diff --git a/src/translation-layer-next/husk-tl-ld.c b/src/translation-layer-next/husk-tl-ld.c
 index 01c5d6c..13b86d4 100644
 --- a/src/translation-layer-next/husk-tl-ld.c
